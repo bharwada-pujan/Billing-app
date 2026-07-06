@@ -37,6 +37,13 @@ export function Autocomplete<T>({
   const skipNextRef = useRef(false);
   const wrapRef = useRef<HTMLDivElement>(null);
 
+  // Callers pass a fresh inline `fetchSuggestions` on every render. Keep the
+  // latest in a ref so the search effect can depend ONLY on the typed text —
+  // otherwise every unrelated parent re-render re-fired the search and re-opened
+  // the dropdown over whatever field the user had moved on to.
+  const fetchRef = useRef(fetchSuggestions);
+  fetchRef.current = fetchSuggestions;
+
   useEffect(() => {
     if (skipNextRef.current) {
       skipNextRef.current = false;
@@ -49,7 +56,7 @@ export function Autocomplete<T>({
       setOpen(false);
       return;
     }
-    fetchSuggestions(q)
+    fetchRef.current(q)
       .then(results => {
         if (!active) return;
         setSuggestions(results);
@@ -59,7 +66,7 @@ export function Autocomplete<T>({
     return () => {
       active = false;
     };
-  }, [debounced, minChars, fetchSuggestions]);
+  }, [debounced, minChars]);
 
   // Close when clicking outside.
   useEffect(() => {
@@ -87,7 +94,12 @@ export function Autocomplete<T>({
         value={value}
         placeholder={placeholder}
         autoComplete="off"
-        onChange={e => onChangeText(e.target.value)}
+        onChange={e => {
+          // A real keystroke should always fetch — clear any pending skip left
+          // over from a selection that didn't change the text.
+          skipNextRef.current = false;
+          onChangeText(e.target.value);
+        }}
         onFocus={() => suggestions.length > 0 && setOpen(true)}
       />
       {error ? <div className="field-error">{error}</div> : null}

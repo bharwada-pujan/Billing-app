@@ -15,6 +15,7 @@ import {
   listAllUsers,
   freezeUser,
   setSubscriptionPlan,
+  setUserInventory,
   deleteUserAccount,
   type AdminUserRow,
 } from '../services/adminService';
@@ -100,6 +101,12 @@ export function AdminPage() {
               run(() => setSubscriptionPlan(item.id, plan), `Plan set: ${label}`)
             }
             onFreeze={() => run(() => freezeUser(item.id), 'Account suspended.')}
+            onToggleInventory={enabled =>
+              run(
+                () => setUserInventory(item.id, enabled),
+                enabled ? 'Inventory enabled.' : 'Inventory disabled.',
+              )
+            }
             onDelete={() => removeAccount(item)}
           />
         ))
@@ -112,17 +119,23 @@ function AdminRow({
   row,
   onApplyPlan,
   onFreeze,
+  onToggleInventory,
   onDelete,
 }: {
   row: AdminUserRow;
   onApplyPlan: (plan: PlanKey, label: string) => void;
+  onToggleInventory: (enabled: boolean) => void;
   onFreeze: () => void;
   onDelete: () => void;
 }) {
   const { status, daysLeft } = computeStatus(row.subscription);
-  // Default the dropdown to the current plan, else the trial.
+  // Default the dropdown to the current plan, else the trial. Clamp to a known
+  // key so a legacy/unknown stored plan can't leave the <select> unmatched (and
+  // later crash the Apply handler's lookup).
   const [plan, setPlan] = useState<PlanKey>(
-    (row.subscription?.plan as PlanKey) || 'trial',
+    PLANS.some(p => p.key === row.subscription?.plan)
+      ? (row.subscription!.plan as PlanKey)
+      : 'trial',
   );
 
   const badge =
@@ -174,9 +187,22 @@ function AdminRow({
           <Button
             title="Apply"
             small
-            onClick={() => onApplyPlan(plan, PLANS.find(p => p.key === plan)!.label)}
+            onClick={() => {
+              const p = PLANS.find(p => p.key === plan);
+              if (p) onApplyPlan(plan, p.label);
+            }}
           />
           <Button title="Freeze" variant="danger" small onClick={onFreeze} />
+          <Button
+            title={
+              row.subscription?.inventory_enabled
+                ? '📦 Inventory: On'
+                : '📦 Inventory: Off'
+            }
+            variant={row.subscription?.inventory_enabled ? undefined : 'ghost'}
+            small
+            onClick={() => onToggleInventory(!row.subscription?.inventory_enabled)}
+          />
           <Button title="🗑 Delete" variant="danger" small onClick={onDelete} />
         </div>
       </div>

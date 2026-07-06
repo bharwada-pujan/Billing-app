@@ -52,7 +52,7 @@ function daysUntil(iso: string): number {
 
 export function BillingPage() {
   const { user } = useAuth();
-  const { isUsable } = useSubscription();
+  const { isUsable, inventoryEnabled } = useSubscription();
   const { store } = useSettings();
   const { toast } = useToast();
   const navigate = useNavigate();
@@ -193,40 +193,61 @@ export function BillingPage() {
   }
 
   async function handleSubmit() {
-    if (!user) return;
-
-    let existing: Customer | null = selectedCustomer;
-    if (!existing && customerName.trim()) {
-      try {
-        existing = await findCustomerByName(customerName);
-      } catch {
-        existing = null;
-      }
-    }
-
-    const errors = validateBill({
-      customerName,
-      rows: rows.map(r => ({ item_name: r.item_name, qty: r.qty, rate: r.rate })),
-      isFrozen: !!existing?.is_frozen,
-      isSubscriptionActive: isUsable,
-    });
-    if (errors.length > 0) {
-      toast('Please fix:\n' + errors.map(e => `• ${e}`).join('\n'), 'error');
-      return;
-    }
-
+    if (!user || saving) return;
+    // Set the flag BEFORE the first await (the customer lookup) so a fast
+    // double-click / double-Enter can't start two saves and create two bills.
     setSaving(true);
     try {
+      let existing: Customer | null = selectedCustomer;
+      if (!existing && customerName.trim()) {
+        try {
+          existing = await findCustomerByName(customerName);
+        } catch {
+          existing = null;
+        }
+      }
+
+      const errors = validateBill({
+        customerName,
+        rows: rows.map(r => ({ item_name: r.item_name, qty: r.qty, rate: r.rate })),
+        isFrozen: !!existing?.is_frozen,
+        isSubscriptionActive: isUsable,
+      });
+      if (errors.length > 0) {
+        toast('Please fix:\n' + errors.map(e => `• ${e}`).join('\n'), 'error');
+        return;
+      }
+
       const customer = existing ?? (await findOrCreateCustomer(user.id, customerName));
       const validRows = rows.filter(
         r => r.item_name.trim() && r.qty.trim() && r.rate.trim(),
       );
 
-      await Promise.all(
+      // Resolve every line to a real item (creating new ones) so each bill line
+      // carries an item_id — the DB then adjusts stock automatically for any
+      // item that is tracked.
+      const resolvedItems = await Promise.all(
         validRows.map(r => findOrCreateItem(user.id, r.item_name, toNumber(r.rate))),
       );
 
-      const billItems = validRows.map(r => {
+      // Inventory: warn (but still allow — per the chosen policy) when a NEW
+      // sale would take a tracked item below zero.
+      if (inventoryEnabled && !editingBillId) {
+        const short = validRows
+          .map((r, i) => ({ item: resolvedItems[i], want: toNumber(r.qty) }))
+          .filter(x => x.item.track_stock && (x.item.stock_qty ?? 0) < x.want);
+        if (short.length) {
+          toast(
+            'Low stock (bill still saved): ' +
+              short
+                .map(x => `${x.item.item_name} — have ${x.item.stock_qty ?? 0}`)
+                .join(', '),
+            'info',
+          );
+        }
+      }
+
+      const billItems = validRows.map((r, i) => {
         const qty = toNumber(r.qty);
         const rate = toNumber(r.rate);
         const d = store.lineDiscount ? clampPct(toNumber(r.discount)) : 0;
@@ -236,6 +257,7 @@ export function BillingPage() {
           if (v && v.trim()) meta[k] = v.trim();
         });
         return {
+          item_id: resolvedItems[i].id,
           item_name: r.item_name.trim(),
           qty,
           rate,
@@ -376,7 +398,10 @@ export function BillingPage() {
       <h3 style={{ marginBottom: 10 }}>Items</h3>
       {rows.map((row, index) => {
         const expiry = row.meta.expiry_date;
-        const expDays = store.expiryAlerts && expiry ? daysUntil(expiry) : null;
+        const rawExpDays = store.expiryAlerts && expiry ? daysUntil(expiry) : null;
+        // A malformed stored expiry date yields NaN — don't render "in NaN days".
+        const expDays =
+          rawExpDays !== null && Number.isFinite(rawExpDays) ? rawExpDays : null;
         return (
           <Card key={row.key}>
             <div className="row spread" style={{ marginBottom: 10 }}>

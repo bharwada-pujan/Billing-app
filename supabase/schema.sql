@@ -260,6 +260,115 @@ alter table public.subscriptions add column if not exists plan text;
 alter table public.subscriptions alter column trial_end drop not null;
 
 -- ===========================================================================
+-- INVENTORY (migration 004) — optional per-user stock tracking, admin-gated.
+-- Full explanation lives in supabase/migrations/004_inventory.sql.
+-- ===========================================================================
+alter table public.subscriptions
+  add column if not exists inventory_enabled boolean not null default false;
+
+alter table public.items
+  add column if not exists track_stock   boolean       not null default false,
+  add column if not exists stock_qty     numeric(12,2) not null default 0,
+  add column if not exists reorder_level numeric(12,2) not null default 0,
+  add column if not exists cost_price    numeric(12,2);
+
+alter table public.bill_items
+  add column if not exists item_id uuid references public.items(id) on delete set null;
+create index if not exists idx_bill_items_item on public.bill_items(item_id);
+
+update public.bill_items bi
+   set item_id = i.id
+  from public.items i, public.bills b
+ where bi.item_id is null
+   and b.id = bi.bill_id
+   and b.user_id = i.user_id
+   and lower(i.item_name) = lower(bi.item_name);
+
+create table if not exists public.stock_movements (
+  id         uuid          primary key default gen_random_uuid(),
+  user_id    uuid          not null references auth.users(id) on delete cascade,
+  item_id    uuid          not null references public.items(id) on delete cascade,
+  change     numeric(12,2) not null,
+  reason     text          not null
+             check (reason in ('sale','restock','adjustment','return','opening')),
+  bill_id    uuid          references public.bills(id) on delete set null,
+  note       text,
+  created_at timestamptz   not null default now()
+);
+create index if not exists idx_stock_mov_user on public.stock_movements(user_id);
+create index if not exists idx_stock_mov_item on public.stock_movements(item_id, created_at desc);
+
+alter table public.stock_movements enable row level security;
+drop policy if exists "own stock_movements" on public.stock_movements;
+create policy "own stock_movements" on public.stock_movements
+  for all using (user_id = auth.uid()) with check (user_id = auth.uid());
+
+create or replace function public.apply_stock_movement()
+returns trigger language plpgsql security definer set search_path = public as $$
+begin
+  if (tg_op = 'INSERT') then
+    update public.items set stock_qty = stock_qty + new.change where id = new.item_id;
+  elsif (tg_op = 'DELETE') then
+    update public.items set stock_qty = stock_qty - old.change where id = old.item_id;
+  elsif (tg_op = 'UPDATE') then
+    update public.items set stock_qty = stock_qty - old.change + new.change where id = new.item_id;
+  end if;
+  return null;
+end;
+$$;
+drop trigger if exists trg_apply_stock_movement on public.stock_movements;
+create trigger trg_apply_stock_movement
+  after insert or update or delete on public.stock_movements
+  for each row execute function public.apply_stock_movement();
+
+create or replace function public.bill_item_stock()
+returns trigger language plpgsql security definer set search_path = public as $$
+declare v_track boolean; v_user uuid;
+begin
+  if (tg_op = 'INSERT') then
+    if new.item_id is null then return new; end if;
+    select track_stock, user_id into v_track, v_user from public.items where id = new.item_id;
+    if v_track then
+      insert into public.stock_movements (user_id, item_id, change, reason, bill_id)
+      values (v_user, new.item_id, -new.qty, 'sale', new.bill_id);
+    end if;
+    return new;
+  elsif (tg_op = 'DELETE') then
+    if old.item_id is null then return old; end if;
+    select track_stock, user_id into v_track, v_user from public.items where id = old.item_id;
+    if v_track then
+      insert into public.stock_movements (user_id, item_id, change, reason, note)
+      values (v_user, old.item_id, old.qty, 'return', 'bill line removed');
+    end if;
+    return old;
+  end if;
+  return null;
+end;
+$$;
+drop trigger if exists trg_bill_item_stock on public.bill_items;
+create trigger trg_bill_item_stock
+  after insert or delete on public.bill_items
+  for each row execute function public.bill_item_stock();
+
+create or replace function public.adjust_stock(
+  p_item_id uuid, p_change numeric, p_reason text, p_note text default null
+) returns void language plpgsql security definer set search_path = public as $$
+declare v_user uuid;
+begin
+  select user_id into v_user from public.items where id = p_item_id;
+  if v_user is null then raise exception 'Item not found'; end if;
+  if v_user <> auth.uid() then raise exception 'Not allowed'; end if;
+  if p_reason not in ('restock','adjustment','return','opening') then
+    raise exception 'Invalid reason';
+  end if;
+  insert into public.stock_movements (user_id, item_id, change, reason, note)
+  values (v_user, p_item_id, p_change, p_reason, p_note);
+end;
+$$;
+revoke all on function public.adjust_stock(uuid, numeric, text, text) from public, anon;
+grant execute on function public.adjust_stock(uuid, numeric, text, text) to authenticated;
+
+-- ===========================================================================
 -- Done! To make an account an admin, sign up once in the app, then run:
 --   update public.profiles set role = 'admin' where email = 'you@example.com';
 -- ===========================================================================

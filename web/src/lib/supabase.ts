@@ -23,3 +23,11 @@ export const supabase = createClient(url, key, {
     detectSessionInUrl: true, // handle email confirmation / magic links
   },
 });
+
+// Escape LIKE/ILIKE metacharacters (%, _, \) so user-typed text is matched
+// LITERALLY instead of being interpreted as a wildcard pattern. Without this,
+// a name like "A_C" or "50%" matches unintended rows (wrong customer/item, or
+// a "search" that returns everything).
+export function escapeLike(value: string): string {
+  return value.replace(/[\\%_]/g, m => `\\${m}`);
+}

@@ -21,6 +21,7 @@ import { SignupPage } from './pages/SignupPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { CustomersPage } from './pages/CustomersPage';
 import { ItemsPage } from './pages/ItemsPage';
+import { InventoryPage } from './pages/InventoryPage';
 import { BillingPage } from './pages/BillingPage';
 import { HistoryPage } from './pages/HistoryPage';
 import { AdminPage } from './pages/AdminPage';
@@ -29,7 +30,7 @@ import { PendingApprovalPage } from './pages/PendingApprovalPage';
 import { NotConfiguredPage } from './pages/NotConfiguredPage';
 
 function UserApp() {
-  const { status, loading } = useSubscription();
+  const { status, loading, inventoryEnabled } = useSubscription();
   if (loading) return <Spinner text="Loading…" />;
   if (status === 'frozen') return <PendingApprovalPage />;
   return (
@@ -39,6 +40,9 @@ function UserApp() {
           <Route path="/" element={<DashboardPage />} />
           <Route path="/customers" element={<CustomersPage />} />
           <Route path="/items" element={<ItemsPage />} />
+          {inventoryEnabled ? (
+            <Route path="/inventory" element={<InventoryPage />} />
+          ) : null}
           <Route path="/billing" element={<BillingPage />} />
           <Route path="/history" element={<HistoryPage />} />
           <Route path="/settings" element={<SettingsPage />} />

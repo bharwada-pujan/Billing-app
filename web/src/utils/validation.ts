@@ -52,13 +52,15 @@ export function validateBill(params: ValidateBillParams): string[] {
 
     if (!hasQty) {
       errors.push(`Row ${n}: Qty is empty.`);
-    } else if (isNaN(Number(row.qty)) || Number(row.qty) <= 0) {
+    } else if (!Number.isFinite(Number(row.qty)) || Number(row.qty) <= 0) {
+      // Number.isFinite rejects NaN AND Infinity ("1e999", "Infinity"), which
+      // would otherwise pass and blow the bill total up to Infinity.
       errors.push(`Row ${n}: Qty must be a number greater than 0.`);
     }
 
     if (!hasRate) {
       errors.push(`Row ${n}: Rate is empty.`);
-    } else if (isNaN(Number(row.rate)) || Number(row.rate) < 0) {
+    } else if (!Number.isFinite(Number(row.rate)) || Number(row.rate) < 0) {
       errors.push(`Row ${n}: Rate must be a valid number.`);
     }
   });

@@ -13,16 +13,19 @@ import {
   type DashboardStats,
 } from '../services/analyticsService';
 import { getExpiringBatches, type ExpiringLine } from '../services/billService';
+import { listLowStock } from '../services/inventoryService';
+import type { Item } from '../types/models';
 import { formatCurrency, formatDateTime } from '../utils/format';
 
 export function DashboardPage() {
   const { user } = useAuth();
-  const { status, daysLeft, loading: subLoading } = useSubscription();
+  const { status, daysLeft, loading: subLoading, inventoryEnabled } = useSubscription();
   const { store } = useSettings();
   const navigate = useNavigate();
   const [stats, setStats] = useState<DashboardStats | null>(null);
   const [loading, setLoading] = useState(true);
   const [expiring, setExpiring] = useState<ExpiringLine[]>([]);
+  const [lowStock, setLowStock] = useState<Item[]>([]);
 
   useEffect(() => {
     getDashboardStats()
@@ -40,6 +43,16 @@ export function DashboardPage() {
       .then(setExpiring)
       .catch(() => setExpiring([]));
   }, [store.expiryAlerts]);
+
+  useEffect(() => {
+    if (!inventoryEnabled) {
+      setLowStock([]);
+      return;
+    }
+    listLowStock()
+      .then(setLowStock)
+      .catch(() => setLowStock([]));
+  }, [inventoryEnabled]);
 
   const daysToExpiry = (iso: string) =>
     Math.ceil((new Date(iso + 'T00:00:00').getTime() - Date.now()) / 86400000);
@@ -125,6 +138,46 @@ export function DashboardPage() {
               + {expiring.length - 6} more…
             </p>
           ) : null}
+        </Card>
+      ) : null}
+
+      {/* Low-stock reminders (inventory enabled) */}
+      {inventoryEnabled && lowStock.length > 0 ? (
+        <Card
+          style={{
+            marginBottom: 18,
+            borderColor: 'var(--danger)',
+            background: 'var(--danger-soft)',
+          }}
+        >
+          <div className="row spread">
+            <strong>📦 Low stock</strong>
+            <span className="badge badge-danger">{lowStock.length}</span>
+          </div>
+          <p className="muted" style={{ marginTop: 4 }}>
+            Items at or below their reorder level.
+          </p>
+          {lowStock.slice(0, 6).map(it => (
+            <div
+              key={it.id}
+              className="row spread"
+              style={{ padding: '7px 0', borderBottom: '1px solid var(--border)' }}
+            >
+              <strong style={{ minWidth: 0 }}>{it.item_name}</strong>
+              <span style={{ fontWeight: 700, fontSize: 13, whiteSpace: 'nowrap' }}>
+                {it.stock_qty ?? 0} left
+                <span className="muted"> · reorder at {it.reorder_level ?? 0}</span>
+              </span>
+            </div>
+          ))}
+          <div className="row spread" style={{ marginTop: 10 }}>
+            {lowStock.length > 6 ? (
+              <span className="muted" style={{ fontSize: 12 }}>
+                + {lowStock.length - 6} more…
+              </span>
+            ) : <span />}
+            <Button title="Manage items" variant="ghost" small onClick={() => navigate('/items')} />
+          </div>
         </Card>
       ) : null}
 

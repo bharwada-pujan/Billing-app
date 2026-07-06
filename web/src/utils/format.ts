@@ -9,14 +9,19 @@ export function formatCurrency(value: number): string {
 }
 
 // Safely turn text from an input box into a number ("" → 0, "abc" → 0).
+// Uses Number() (not parseFloat) so this agrees with validateBill's Number()
+// check — parseFloat's prefix parsing ("12abc" → 12, "1,000" → 1) would let a
+// value pass validation but save a different number.
 export function toNumber(text: string): number {
-  const n = parseFloat(text);
+  const n = Number(text);
   return Number.isFinite(n) ? n : 0;
 }
 
-// Date: "2026-06-13T..." → "13 Jun 2026".
-export function formatDate(iso: string): string {
+// Date: "2026-06-13T..." → "13 Jun 2026". Missing/invalid input → "—".
+export function formatDate(iso?: string | null): string {
+  if (!iso) return '—';
   const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '—';
   return d.toLocaleDateString(undefined, {
     day: '2-digit',
     month: 'short',
@@ -24,9 +29,11 @@ export function formatDate(iso: string): string {
   });
 }
 
-// Date + time: → "13 Jun 2026, 6:44 PM".
-export function formatDateTime(iso: string): string {
+// Date + time: → "13 Jun 2026, 6:44 PM". Missing/invalid input → "—".
+export function formatDateTime(iso?: string | null): string {
+  if (!iso) return '—';
   const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '—';
   return (
     formatDate(iso) +
     ', ' +
@@ -35,6 +42,9 @@ export function formatDateTime(iso: string): string {
 }
 
 // A simple key used to GROUP bills by calendar day in the History screen.
-export function dayLabel(iso: string): string {
-  return new Date(iso).toDateString(); // e.g. "Sat Jun 13 2026"
+export function dayLabel(iso?: string | null): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '—';
+  return d.toDateString(); // e.g. "Sat Jun 13 2026"
 }

@@ -60,7 +60,11 @@ export function computeStatus(sub: Subscription | null): {
 
   // Time-limited: trial OR a paid plan with an end date. Compute from the date
   // (don't just trust the stored text — a plan can quietly expire over time).
-  const msLeft = new Date(sub.trial_end).getTime() - Date.now();
+  const endMs = new Date(sub.trial_end).getTime();
+  // An unparseable end date must not silently grant access (NaN comparisons are
+  // always false, which would otherwise skip the expiry check below).
+  if (!Number.isFinite(endMs)) return { status: 'expired', daysLeft: 0 };
+  const msLeft = endMs - Date.now();
   if (msLeft <= 0) return { status: 'expired', daysLeft: 0 };
   const daysLeft = Math.max(0, Math.ceil(msLeft / MS_PER_DAY));
   // Keep the trial vs paid label so the UI can say "trial" or "subscribed".

@@ -31,6 +31,16 @@ function esc(s: string): string {
     .replace(/"/g, '&quot;');
 }
 
+// Turn a bill number into a filesystem-safe PDF filename (strips slashes,
+// spaces, and anything that would break a download name or native file path).
+function safeFileName(billNumber?: string): string {
+  const base =
+    String(billNumber || 'invoice')
+      .replace(/[^a-zA-Z0-9._-]+/g, '-')
+      .replace(/^-+|-+$/g, '') || 'invoice';
+  return `${base}.pdf`;
+}
+
 // The invoice markup (inline-styled, self-contained — no app CSS needed).
 export function invoiceInnerHtml(
   bill: Bill,
@@ -89,7 +99,7 @@ export function invoiceInnerHtml(
 
   const shopName = settings?.shop_name || APP_NAME;
   const logo = settings?.logo_url
-    ? `<img src="${settings.logo_url}" style="width:54px;height:54px;border-radius:8px;object-fit:cover" />`
+    ? `<img src="${esc(settings.logo_url)}" crossorigin="anonymous" style="width:54px;height:54px;border-radius:8px;object-fit:cover" />`
     : `<div style="font-size:42px">${store.emoji}</div>`;
   const contact = [settings?.phone, settings?.address]
     .filter(Boolean)
@@ -181,8 +191,10 @@ function pdfWorker(holder: HTMLElement, fileName: string) {
       margin: 10,
       filename: fileName,
       image: { type: 'jpeg', quality: 0.98 },
-      html2canvas: { scale: 2, useCORS: true },
+      html2canvas: { scale: 2, useCORS: true, allowTaint: false },
       jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' },
+      // Keep table rows from being sliced across page boundaries.
+      pagebreak: { mode: ['avoid-all', 'css', 'legacy'] },
     })
     .from(holder);
 }
@@ -196,7 +208,7 @@ async function invoicePdfBase64(
 ): Promise<string> {
   const holder = mountInvoice(bill, items, settings);
   try {
-    const fileName = `${bill.bill_number || 'invoice'}.pdf`;
+    const fileName = safeFileName(bill.bill_number);
     const dataUri = (await pdfWorker(holder, fileName).outputPdf('datauristring')) as string;
     const comma = dataUri.indexOf('base64,');
     return comma >= 0 ? dataUri.slice(comma + 'base64,'.length) : dataUri;
@@ -214,7 +226,7 @@ async function sharePdfNative(
   dialogTitle = 'Share or print invoice',
 ): Promise<void> {
   const base64 = await invoicePdfBase64(bill, items, settings);
-  const fileName = `${bill.bill_number || 'invoice'}.pdf`;
+  const fileName = safeFileName(bill.bill_number);
   const written = await Filesystem.writeFile({
     path: fileName,
     data: base64,
@@ -230,33 +242,61 @@ async function sharePdfNative(
 
 // PRINT — browser print dialog on the web; on native (Android/iOS WebView there
 // is no print dialog) fall back to the PDF + native share/print sheet.
-export function printInvoice(bill: Bill, items: BillItem[], settings?: Settings | null): void {
+export async function printInvoice(
+  bill: Bill,
+  items: BillItem[],
+  settings?: Settings | null,
+): Promise<void> {
   if (isNative()) {
-    void sharePdfNative(bill, items, settings, 'Print invoice');
+    await sharePdfNative(bill, items, settings, 'Print invoice');
     return;
   }
   const html = fullDoc(invoiceInnerHtml(bill, items, settings), bill.bill_number);
-  const iframe = document.createElement('iframe');
-  iframe.style.position = 'fixed';
-  iframe.style.right = '0';
-  iframe.style.bottom = '0';
-  iframe.style.width = '0';
-  iframe.style.height = '0';
-  iframe.style.border = '0';
-  document.body.appendChild(iframe);
-  const doc = iframe.contentWindow?.document;
-  if (!doc) {
-    document.body.removeChild(iframe);
-    return;
-  }
-  doc.open();
-  doc.write(html);
-  doc.close();
-  iframe.onload = () => {
-    iframe.contentWindow?.focus();
-    iframe.contentWindow?.print();
-    setTimeout(() => document.body.removeChild(iframe), 1000);
-  };
+  await new Promise<void>((resolve, reject) => {
+    const iframe = document.createElement('iframe');
+    iframe.setAttribute('aria-hidden', 'true');
+    iframe.style.position = 'fixed';
+    iframe.style.right = '0';
+    iframe.style.bottom = '0';
+    iframe.style.width = '0';
+    iframe.style.height = '0';
+    iframe.style.border = '0';
+
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      // Defer removal so the browser isn't torn down mid print-dialog.
+      setTimeout(() => iframe.remove(), 1000);
+      resolve();
+    };
+
+    // Attach the load handler BEFORE the document exists, so the load event
+    // cannot fire before we're listening (the old doc.write race).
+    iframe.onload = () => {
+      const win = iframe.contentWindow;
+      if (!win) {
+        iframe.remove();
+        reject(new Error('Could not open the print view.'));
+        return;
+      }
+      win.onafterprint = finish;
+      try {
+        win.focus();
+        win.print();
+      } catch (e) {
+        iframe.remove();
+        reject(e as Error);
+        return;
+      }
+      // Safety net for browsers that never fire afterprint.
+      setTimeout(finish, 60000);
+    };
+
+    // srcdoc lets the browser own the document lifecycle → reliable onload.
+    iframe.srcdoc = html;
+    document.body.appendChild(iframe);
+  });
 }
 
 // Generate a real PDF. On the web this downloads the file directly; on native
@@ -271,9 +311,20 @@ export async function downloadInvoicePdf(
     await sharePdfNative(bill, items, settings, 'Save or share invoice');
     return;
   }
+  const fileName = safeFileName(bill.bill_number);
   const holder = mountInvoice(bill, items, settings);
   try {
-    await pdfWorker(holder, `${bill.bill_number || 'invoice'}.pdf`).save();
+    await pdfWorker(holder, fileName).save();
+  } catch (err) {
+    // A remote logo that can't be fetched (CORS) can break rasterisation.
+    // Retry once without it so the invoice still downloads.
+    if (!settings?.logo_url) throw err;
+    const holder2 = mountInvoice(bill, items, { ...settings, logo_url: null });
+    try {
+      await pdfWorker(holder2, fileName).save();
+    } finally {
+      document.body.removeChild(holder2);
+    }
   } finally {
     document.body.removeChild(holder);
   }

@@ -12,7 +12,9 @@ import { APP_NAME } from '../config/constants';
 import { Button } from './UI';
 import { ExpiryReminder } from './ExpiryReminder';
 
-const NAV = [
+type NavItem = { to: string; label: string; icon: string; end?: boolean };
+
+const NAV: NavItem[] = [
   { to: '/', label: 'Dashboard', icon: '🏠', end: true },
   { to: '/billing', label: 'New Bill', icon: '🧾' },
   { to: '/customers', label: 'Customers', icon: '👥' },
@@ -21,12 +23,20 @@ const NAV = [
   { to: '/settings', label: 'Settings', icon: '⚙️' },
 ];
 
+// The Inventory link only appears when the admin has enabled the feature.
+const INVENTORY_NAV: NavItem = { to: '/inventory', label: 'Inventory', icon: '📊' };
+
 export function Layout({ children }: { children: React.ReactNode }) {
   const { user, signOut } = useAuth();
-  const { status, daysLeft } = useSubscription();
+  const { status, daysLeft, inventoryEnabled } = useSubscription();
   const { settings, store } = useSettings();
   const navigate = useNavigate();
   const [drawerOpen, setDrawerOpen] = useState(false);
+
+  // Insert the Inventory link after Items when the feature is enabled.
+  const navItems = inventoryEnabled
+    ? [...NAV.slice(0, 4), INVENTORY_NAV, ...NAV.slice(4)]
+    : NAV;
 
   const statusBadge =
     status === 'active' ? (
@@ -89,7 +99,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
         </div>
       </div>
 
-      {NAV.map(n => (
+      {navItems.map(n => (
         <NavLink
           key={n.to}
           to={n.to}

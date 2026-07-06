@@ -26,6 +26,9 @@ export interface Subscription {
   trial_end: string | null; // when access ends (NULL = permanent / unlimited)
   status: 'frozen' | 'trial' | 'active' | 'expired';
   plan?: string | null; // 'trial' | '1m' | '3m' | '6m' | '1y' | 'permanent'
+  // Inventory is an admin-gated feature (migration 004): only the admin can
+  // turn it on for a user; the user can read this but not change it.
+  inventory_enabled?: boolean;
 }
 
 // A customer/account that the shopkeeper bills.
@@ -43,6 +46,24 @@ export interface Item {
   user_id: string; // owner — keeps items private per user
   item_name: string;
   default_rate: number | null; // optional default price (null = none yet)
+  created_at: string;
+  // Inventory (migration 004) — optional per-user stock tracking.
+  track_stock?: boolean; // does this item deduct stock when sold?
+  stock_qty?: number; // current stock on hand (cache of the movement ledger)
+  reorder_level?: number; // low-stock threshold for alerts
+  cost_price?: number | null; // purchase cost, used for stock valuation
+}
+
+// One row in the stock ledger (migration 004). Append-only source of truth;
+// items.stock_qty is derived from the sum of these.
+export interface StockMovement {
+  id: string;
+  user_id: string;
+  item_id: string;
+  change: number; // +restock / -sale / ± adjustment
+  reason: 'sale' | 'restock' | 'adjustment' | 'return' | 'opening';
+  bill_id?: string | null;
+  note?: string | null;
   created_at: string;
 }
 

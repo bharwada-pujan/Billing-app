@@ -3,7 +3,7 @@
 // so we never have to filter by user_id when reading: the database does it.
 // (We DO set user_id when creating, because the security rule requires it.)
 // ---------------------------------------------------------------------------
-import { supabase } from '../lib/supabase';
+import { supabase, escapeLike } from '../lib/supabase';
 import type { Customer } from '../types/models';
 
 // All of this user's customers, alphabetical.
@@ -29,7 +29,7 @@ export async function fetchCustomersPage(params: {
     .order('customer_name', { ascending: true })
     .range(params.offset, params.offset + params.limit - 1);
   const s = params.search?.trim();
-  if (s) query = query.ilike('customer_name', `%${s}%`);
+  if (s) query = query.ilike('customer_name', `%${escapeLike(s)}%`);
   const { data, error } = await query;
   if (error) throw new Error(error.message);
   return (data ?? []) as Customer[];
@@ -45,7 +45,7 @@ export async function searchCustomers(
   const { data, error } = await supabase
     .from('customers')
     .select('*')
-    .ilike('customer_name', `${q}%`) // ilike = case-insensitive; `${q}%` = prefix
+    .ilike('customer_name', `${escapeLike(q)}%`) // case-insensitive prefix match
     .order('customer_name', { ascending: true })
     .limit(limit);
   if (error) throw new Error(error.message);
@@ -97,7 +97,7 @@ export async function findCustomerByName(name: string): Promise<Customer | null>
   const { data, error } = await supabase
     .from('customers')
     .select('*')
-    .ilike('customer_name', trimmed)
+    .ilike('customer_name', escapeLike(trimmed))
     .limit(1);
   if (error) throw new Error(error.message);
   return data && data.length > 0 ? (data[0] as Customer) : null;
@@ -113,7 +113,7 @@ export async function findOrCreateCustomer(
   const { data, error } = await supabase
     .from('customers')
     .select('*')
-    .ilike('customer_name', trimmed) // exact name, ignoring case
+    .ilike('customer_name', escapeLike(trimmed)) // exact name, ignoring case
     .limit(1);
   if (error) throw new Error(error.message);
   if (data && data.length > 0) return data[0] as Customer;

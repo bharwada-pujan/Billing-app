@@ -37,6 +37,8 @@ export function HistoryPage() {
 
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [itemsCache, setItemsCache] = useState<Record<string, BillItem[]>>({});
+  // Which invoice action is in flight, e.g. "pdf:<billId>" / "print:<billId>".
+  const [busy, setBusy] = useState<string | null>(null);
 
   const loadFirst = useCallback(async () => {
     setLoading(true);
@@ -84,20 +86,28 @@ export function HistoryPage() {
   }
 
   async function doPrint(bill: Bill) {
+    if (busy) return;
+    setBusy(`print:${bill.id}`);
     try {
       const items = itemsCache[bill.id] ?? (await getBillItems(bill.id));
-      printInvoice(bill, items, settings);
+      await printInvoice(bill, items, settings);
     } catch (e: any) {
       if (e?.message) toast(e.message, 'error');
+    } finally {
+      setBusy(null);
     }
   }
 
   async function doPdf(bill: Bill) {
+    if (busy) return;
+    setBusy(`pdf:${bill.id}`);
     try {
       const items = itemsCache[bill.id] ?? (await getBillItems(bill.id));
       await downloadInvoicePdf(bill, items, settings);
     } catch (e: any) {
       toast(e?.message ?? 'Could not generate PDF.', 'error');
+    } finally {
+      setBusy(null);
     }
   }
 
@@ -105,8 +115,9 @@ export function HistoryPage() {
     try {
       const items = itemsCache[bill.id] ?? (await getBillItems(bill.id));
       await shareInvoice(bill, items, settings);
-    } catch {
-      /* user cancelled */
+    } catch (e: any) {
+      // A cancelled native/web share throws AbortError — that's not an error.
+      if (e?.name !== 'AbortError') toast(e?.message ?? 'Could not share.', 'error');
     }
   }
 
@@ -219,8 +230,8 @@ export function HistoryPage() {
                           ))}
                           <div className="row gap-sm" style={{ flexWrap: 'wrap', marginTop: 12 }}>
                             <Button title="Edit" variant="ghost" small onClick={() => navigate(`/billing?billId=${bill.id}`)} />
-                            <Button title="🖨️ Print" variant="ghost" small onClick={() => doPrint(bill)} />
-                            <Button title="📄 Download PDF" variant="ghost" small onClick={() => doPdf(bill)} />
+                            <Button title="🖨️ Print" variant="ghost" small loading={busy === `print:${bill.id}`} disabled={!!busy} onClick={() => doPrint(bill)} />
+                            <Button title="📄 Download PDF" variant="ghost" small loading={busy === `pdf:${bill.id}`} disabled={!!busy} onClick={() => doPdf(bill)} />
                             <Button title="💬 Share" variant="ghost" small onClick={() => doShare(bill)} />
                             <Button title="Delete" variant="danger" small onClick={() => remove(bill)} />
                           </div>

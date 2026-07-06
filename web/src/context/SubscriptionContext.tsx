@@ -26,6 +26,7 @@ type SubscriptionContextValue = {
   status: SubStatus;
   daysLeft: number;
   isUsable: boolean;
+  inventoryEnabled: boolean; // admin-gated feature flag (migration 004)
   loading: boolean;
   refresh: () => Promise<void>;
 };
@@ -41,11 +42,24 @@ export function SubscriptionProvider({ children }: PropsWithChildren) {
 
   const refresh = useCallback(async () => {
     if (!user) return;
-    try {
-      const sub = await getSubscription(user.id);
-      setSubscription(sub);
-    } finally {
-      setLoading(false);
+    setLoading(true);
+    // Retry transient failures: a thrown error used to bubble as an unhandled
+    // rejection AND leave `subscription` null, which reads downstream as
+    // "expired" — locking a paying user out over a momentary network blip.
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const sub = await getSubscription(user.id);
+        setSubscription(sub);
+        setLoading(false);
+        return;
+      } catch (e) {
+        if (attempt === 2) {
+          console.error('Could not load subscription:', e);
+          setLoading(false);
+          return;
+        }
+        await new Promise(r => setTimeout(r, 500 * (attempt + 1)));
+      }
     }
   }, [user]);
 
@@ -60,6 +74,7 @@ export function SubscriptionProvider({ children }: PropsWithChildren) {
     status,
     daysLeft,
     isUsable: isAppUsable(subscription),
+    inventoryEnabled: !!subscription?.inventory_enabled,
     loading,
     refresh,
   };

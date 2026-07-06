@@ -56,6 +56,19 @@ export async function setSubscriptionPlan(
   if (error) throw new Error(error.message);
 }
 
+// Turn the INVENTORY feature on/off for an account. Only admins can write
+// subscriptions (RLS), so this is the single gate for the feature.
+export async function setUserInventory(
+  userId: string,
+  enabled: boolean,
+): Promise<void> {
+  const { error } = await supabase
+    .from('subscriptions')
+    .update({ inventory_enabled: enabled, updated_at: new Date().toISOString() })
+    .eq('user_id', userId);
+  if (error) throw new Error(error.message);
+}
+
 // FREEZE (suspend) an account → block their access to the app.
 export async function freezeUser(userId: string): Promise<void> {
   const { error } = await supabase
