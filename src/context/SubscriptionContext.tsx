@@ -26,6 +26,7 @@ type SubscriptionContextValue = {
   status: SubStatus;
   daysLeft: number;
   isUsable: boolean;
+  inventoryEnabled: boolean; // admin-gated inventory feature flag
   loading: boolean;
   refresh: () => Promise<void>;
 };
@@ -60,6 +61,7 @@ export function SubscriptionProvider({ children }: PropsWithChildren) {
     status,
     daysLeft,
     isUsable: isAppUsable(subscription),
+    inventoryEnabled: subscription?.inventory_enabled ?? false,
     loading,
     refresh,
   };

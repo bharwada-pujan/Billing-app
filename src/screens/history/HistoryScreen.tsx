@@ -8,7 +8,6 @@ import React, { useCallback, useState } from 'react';
 import {
   Alert,
   FlatList,
-  Pressable,
   RefreshControl,
   StyleSheet,
   Text,
@@ -22,6 +21,7 @@ import { Button } from '../../components/common/Button';
 import { Loading } from '../../components/common/Loading';
 import { EmptyState } from '../../components/common/EmptyState';
 import { useAuth } from '../../context/AuthContext';
+import { useSettings } from '../../context/SettingsContext';
 import { useDebounce } from '../../hooks/useDebounce';
 import {
   deleteAllBills,
@@ -29,7 +29,7 @@ import {
   fetchBillsPage,
   getBillItems,
 } from '../../services/billService';
-import { printInvoice, shareInvoice } from '../../utils/invoice';
+import { printInvoice, downloadInvoicePdf, shareInvoice } from '../../utils/invoice';
 import type { Bill, BillItem } from '../../types/models';
 import { formatCurrency, formatDateTime, dayLabel } from '../../utils/format';
 import { colors, fontSize, radius, spacing } from '../../theme';
@@ -38,6 +38,7 @@ const PAGE = 20;
 
 export function HistoryScreen() {
   const { user } = useAuth();
+  const { settings } = useSettings();
   const navigation = useNavigation<any>();
   const [query, setQuery] = useState('');
   const debounced = useDebounce(query, 300);
@@ -106,16 +107,25 @@ export function HistoryScreen() {
   async function doPrint(bill: Bill) {
     try {
       const items = itemsCache[bill.id] ?? (await getBillItems(bill.id));
-      await printInvoice(bill, items);
+      await printInvoice(bill, items, settings);
     } catch (e: any) {
       if (e?.message) Alert.alert('Print', e.message);
+    }
+  }
+
+  async function doPdf(bill: Bill) {
+    try {
+      const items = itemsCache[bill.id] ?? (await getBillItems(bill.id));
+      await downloadInvoicePdf(bill, items, settings);
+    } catch (e: any) {
+      if (e?.message) Alert.alert('Save as PDF', e.message);
     }
   }
 
   async function doShare(bill: Bill) {
     try {
       const items = itemsCache[bill.id] ?? (await getBillItems(bill.id));
-      await shareInvoice(bill, items);
+      await shareInvoice(bill, items, settings);
     } catch {
       // user likely cancelled the share sheet — ignore
     }
@@ -197,8 +207,9 @@ export function HistoryScreen() {
                   ))}
                   <View style={styles.detailActions}>
                     <Button title="Edit" variant="ghost" onPress={() => navigation.navigate('Billing', { billId: item.id })} style={styles.detailBtn} />
-                    <Button title="Print" variant="ghost" onPress={() => doPrint(item)} style={styles.detailBtn} />
-                    <Button title="Share" variant="ghost" onPress={() => doShare(item)} style={styles.detailBtn} />
+                    <Button title="🖨️ Print" variant="ghost" onPress={() => doPrint(item)} style={styles.detailBtn} />
+                    <Button title="📄 Save PDF" variant="ghost" onPress={() => doPdf(item)} style={styles.detailBtn} />
+                    <Button title="💬 Share" variant="ghost" onPress={() => doShare(item)} style={styles.detailBtn} />
                     <Button title="Delete" variant="danger" onPress={() => confirmDelete(item)} style={styles.detailBtn} />
                   </View>
                 </>

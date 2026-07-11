@@ -8,9 +8,10 @@
 import React from 'react';
 import { useAuth } from '../context/AuthContext';
 import { SubscriptionProvider, useSubscription } from '../context/SubscriptionContext';
+import { SettingsProvider } from '../context/SettingsContext';
 import { Loading } from '../components/common/Loading';
 import { AuthStack } from './AuthStack';
-import { AppTabs } from './AppTabs';
+import { AppStack } from './AppStack';
 import { AdminStack } from './AdminStack';
 import { PendingApprovalScreen } from '../screens/PendingApprovalScreen';
 
@@ -19,7 +20,7 @@ function UserApp() {
   const { status, loading } = useSubscription();
   if (loading) return <Loading text="Loading…" />;
   if (status === 'frozen') return <PendingApprovalScreen />;
-  return <AppTabs />;
+  return <AppStack />;
 }
 
 export function RootNavigator() {
@@ -31,7 +32,9 @@ export function RootNavigator() {
 
   return (
     <SubscriptionProvider>
-      <UserApp />
+      <SettingsProvider>
+        <UserApp />
+      </SettingsProvider>
     </SubscriptionProvider>
   );
 }

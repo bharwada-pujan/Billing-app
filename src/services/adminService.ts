@@ -5,6 +5,7 @@
 import { supabase } from '../lib/supabase';
 import type { Subscription } from '../types/models';
 import type { Profile } from './profileService';
+import { PLANS, type PlanKey } from './subscriptionService';
 
 export type AdminUserRow = Profile & { subscription: Subscription | null };
 
@@ -28,16 +29,42 @@ export async function listAllUsers(): Promise<AdminUserRow[]> {
 
 // UNFREEZE (approve) an account → start its 21-day trial now.
 export async function unfreezeUser(userId: string): Promise<void> {
+  return setSubscriptionPlan(userId, 'trial');
+}
+
+// Assign a plan to an account (trial / 1m / 3m / 6m / 1y / permanent). Sets the
+// status and the end date so the app enforces expiry. Permanent has no end.
+export async function setSubscriptionPlan(
+  userId: string,
+  planKey: PlanKey,
+): Promise<void> {
+  const plan = PLANS.find(p => p.key === planKey);
+  if (!plan) throw new Error('Unknown plan');
   const now = new Date();
-  const end = new Date(Date.now() + 21 * 86400000);
+  const end =
+    plan.days != null ? new Date(now.getTime() + plan.days * 86400000) : null;
   const { error } = await supabase
     .from('subscriptions')
     .update({
-      status: 'trial',
+      status: plan.status,
+      plan: plan.key,
       trial_start: now.toISOString(),
-      trial_end: end.toISOString(),
+      trial_end: end ? end.toISOString() : null,
       updated_at: now.toISOString(),
     })
+    .eq('user_id', userId);
+  if (error) throw new Error(error.message);
+}
+
+// Turn the INVENTORY feature on/off for an account. Only admins can write
+// subscriptions (RLS), so this is the single gate for the feature.
+export async function setUserInventory(
+  userId: string,
+  enabled: boolean,
+): Promise<void> {
+  const { error } = await supabase
+    .from('subscriptions')
+    .update({ inventory_enabled: enabled, updated_at: new Date().toISOString() })
     .eq('user_id', userId);
   if (error) throw new Error(error.message);
 }
@@ -48,5 +75,15 @@ export async function freezeUser(userId: string): Promise<void> {
     .from('subscriptions')
     .update({ status: 'frozen', updated_at: new Date().toISOString() })
     .eq('user_id', userId);
+  if (error) throw new Error(error.message);
+}
+
+// PERMANENTLY DELETE an account and ALL its data. Calls the admin-only
+// SECURITY DEFINER function admin_delete_user() (see supabase/migrations).
+// Deleting the auth user cascades to profile/subscription/customers/items/bills.
+export async function deleteUserAccount(userId: string): Promise<void> {
+  const { error } = await supabase.rpc('admin_delete_user', {
+    target_user: userId,
+  });
   if (error) throw new Error(error.message);
 }

@@ -2,7 +2,7 @@
 // BILL SERVICE — create/update/list/delete bills and their line items.
 // A "bill" is a header row (bills) + several line rows (bill_items).
 // ---------------------------------------------------------------------------
-import { supabase } from '../lib/supabase';
+import { supabase, escapeLike } from '../lib/supabase';
 import type { Bill, BillItem } from '../types/models';
 import { BILL_NUMBER_PREFIX } from '../config/constants';
 
@@ -12,6 +12,9 @@ export type BillItemInput = {
   qty: number;
   rate: number;
   total: number;
+  discount?: number; // per-line discount %
+  meta?: Record<string, string>; // batch_no, expiry_date, hsn, size, serial…
+  item_id?: string | null; // links the line to an item so stock can be adjusted
 };
 
 // Everything needed to save a bill.
@@ -21,26 +24,39 @@ export type BillInput = {
   billNumber: string;
   total: number;
   items: BillItemInput[];
+  // Totals breakdown + per-store extras (migration 002).
+  subtotal?: number;
+  discountAmount?: number;
+  taxPercent?: number;
+  taxAmount?: number;
+  extra?: Record<string, unknown>;
 };
 
 // A bill plus its lines, used by the History/Edit screens.
 export type BillWithItems = Bill & { items: BillItem[] };
 
-// Suggest the next bill number, e.g. "INV-1024", based on the user's latest.
+// Suggest the next bill number, e.g. "INV-1024". We take the MAX trailing
+// number across the user's recent bills — not just the newest by date — so a
+// manually-entered or out-of-order number can't make the sequence regress and
+// collide. (For hard concurrency safety, add a UNIQUE(user_id, bill_number)
+// constraint in the DB and retry on conflict.)
 export async function getNextBillNumber(): Promise<string> {
   const { data, error } = await supabase
     .from('bills')
     .select('bill_number')
     .order('created_at', { ascending: false })
-    .limit(1);
+    .limit(200);
   if (error) throw new Error(error.message);
 
-  let next = 1001;
-  if (data && data.length > 0) {
-    const match = /(\d+)\s*$/.exec(data[0].bill_number);
-    if (match) next = parseInt(match[1], 10) + 1;
+  let highest = 1000;
+  for (const row of data ?? []) {
+    const match = /(\d+)\s*$/.exec(row.bill_number ?? '');
+    if (match) {
+      const n = parseInt(match[1], 10);
+      if (Number.isFinite(n) && n > highest) highest = n;
+    }
   }
-  return `${BILL_NUMBER_PREFIX}${next}`;
+  return `${BILL_NUMBER_PREFIX}${highest + 1}`;
 }
 
 // All of the user's bills, newest first.
@@ -66,7 +82,7 @@ export async function fetchBillsPage(params: {
     .order('created_at', { ascending: false })
     .range(params.offset, params.offset + params.limit - 1);
   const s = params.search?.trim();
-  if (s) query = query.ilike('customer_name', `%${s}%`);
+  if (s) query = query.ilike('customer_name', `%${escapeLike(s)}%`);
   const { data, error } = await query;
   if (error) throw new Error(error.message);
   return (data ?? []) as Bill[];
@@ -79,7 +95,7 @@ export async function searchBills(query: string): Promise<Bill[]> {
   const { data, error } = await supabase
     .from('bills')
     .select('*')
-    .ilike('customer_name', `%${q}%`)
+    .ilike('customer_name', `%${escapeLike(q)}%`)
     .order('created_at', { ascending: false });
   if (error) throw new Error(error.message);
   return (data ?? []) as Bill[];
@@ -112,6 +128,9 @@ export async function createBill(
   userId: string,
   input: BillInput,
 ): Promise<Bill> {
+  if (!input.items || input.items.length === 0) {
+    throw new Error('A bill must have at least one item.');
+  }
   const { data: bill, error } = await supabase
     .from('bills')
     .insert({
@@ -120,6 +139,11 @@ export async function createBill(
       customer_name: input.customerName,
       bill_number: input.billNumber,
       total_amount: input.total,
+      subtotal: input.subtotal ?? input.total,
+      discount_amount: input.discountAmount ?? 0,
+      tax_percent: input.taxPercent ?? 0,
+      tax_amount: input.taxAmount ?? 0,
+      extra: input.extra ?? {},
     })
     .select()
     .single();
@@ -128,7 +152,17 @@ export async function createBill(
   const rows = input.items.map(it => ({ bill_id: bill.id, ...it }));
   const { error: itemsError } = await supabase.from('bill_items').insert(rows);
   if (itemsError) {
-    await supabase.from('bills').delete().eq('id', bill.id); // undo
+    // Undo the half-saved header so we never leave a broken bill behind. If the
+    // undo itself fails, surface that too rather than hiding an orphan row.
+    const { error: undoError } = await supabase
+      .from('bills')
+      .delete()
+      .eq('id', bill.id);
+    if (undoError) {
+      throw new Error(
+        `${itemsError.message} (and cleanup failed: ${undoError.message})`,
+      );
+    }
     throw new Error(itemsError.message);
   }
   return bill as Bill;
@@ -139,6 +173,9 @@ export async function updateBill(
   billId: string,
   input: BillInput,
 ): Promise<void> {
+  if (!input.items || input.items.length === 0) {
+    throw new Error('A bill must have at least one item.');
+  }
   const { error } = await supabase
     .from('bills')
     .update({
@@ -146,11 +183,25 @@ export async function updateBill(
       customer_name: input.customerName,
       bill_number: input.billNumber,
       total_amount: input.total,
+      subtotal: input.subtotal ?? input.total,
+      discount_amount: input.discountAmount ?? 0,
+      tax_percent: input.taxPercent ?? 0,
+      tax_amount: input.taxAmount ?? 0,
+      extra: input.extra ?? {},
     })
     .eq('id', billId);
   if (error) throw new Error(error.message);
 
-  // Replace the lines: delete the old ones, insert the new ones.
+  // Replace the lines: delete the old ones, insert the new ones. Because these
+  // are two separate calls (no transaction), first snapshot the old lines so we
+  // can restore them if the insert fails — otherwise a failed edit would leave
+  // the bill with zero line items (permanent data loss).
+  const { data: oldRows, error: readError } = await supabase
+    .from('bill_items')
+    .select('*')
+    .eq('bill_id', billId);
+  if (readError) throw new Error(readError.message);
+
   const { error: delError } = await supabase
     .from('bill_items')
     .delete()
@@ -159,7 +210,13 @@ export async function updateBill(
 
   const rows = input.items.map(it => ({ bill_id: billId, ...it }));
   const { error: insError } = await supabase.from('bill_items').insert(rows);
-  if (insError) throw new Error(insError.message);
+  if (insError) {
+    // Restore the previous lines so the bill isn't left empty.
+    if (oldRows && oldRows.length > 0) {
+      await supabase.from('bill_items').insert(oldRows);
+    }
+    throw new Error(insError.message);
+  }
 }
 
 // Delete one bill (its lines are removed automatically via the database's
@@ -173,4 +230,40 @@ export async function deleteBill(billId: string): Promise<void> {
 export async function deleteAllBills(userId: string): Promise<void> {
   const { error } = await supabase.from('bills').delete().eq('user_id', userId);
   if (error) throw new Error(error.message);
+}
+
+// ---------------------------------------------------------------------------
+// EXPIRY REMINDERS (medical) — bill lines whose batch expiry is already past
+// or coming up within `daysAhead` days, newest-expiring first. Powers the
+// dashboard reminder widget.
+// ---------------------------------------------------------------------------
+export type ExpiringLine = {
+  id: string;
+  item_name: string;
+  expiry_date: string;
+  batch_no?: string;
+  bill_number?: string;
+  customer_name?: string;
+};
+
+export async function getExpiringBatches(daysAhead = 60): Promise<ExpiringLine[]> {
+  const cutoff = new Date(Date.now() + daysAhead * 86400000)
+    .toISOString()
+    .slice(0, 10); // YYYY-MM-DD; ISO date strings sort chronologically as text
+  const { data, error } = await supabase
+    .from('bill_items')
+    .select('id, item_name, meta, bills(bill_number, customer_name)')
+    .not('meta->>expiry_date', 'is', null)
+    .lte('meta->>expiry_date', cutoff)
+    .order('meta->>expiry_date', { ascending: true })
+    .limit(100);
+  if (error) throw new Error(error.message);
+  return (data ?? []).map((r: any) => ({
+    id: r.id,
+    item_name: r.item_name,
+    expiry_date: r.meta?.expiry_date,
+    batch_no: r.meta?.batch_no,
+    bill_number: r.bills?.bill_number,
+    customer_name: r.bills?.customer_name,
+  }));
 }
